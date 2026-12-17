@@ -2,16 +2,12 @@
 const coreTargets = [
   ['x86_64-unknown-linux-musl', 'ubuntu-24.04', 'linux-x86_64'],
   ['aarch64-unknown-linux-musl', 'ubuntu-24.04', 'linux-aarch64'],
-  ['x86_64-apple-darwin', 'macos-15-intel', 'macos-x86_64'],
   ['x86_64-pc-windows-msvc', 'windows-latest', 'windows-x86_64'],
 ].map(([target, os, name]) => ({
   target, os, name,
   features: target.includes('windows') ? 'mimalloc' : 'jemalloc',
 }));
 
-const guiTargets = coreTargets
-  .filter(({ target }) => /windows|darwin/.test(target))
-  .map(({ target, os, name }) => ({ target, os, name }));
 const androidArchs = ['aarch64'];
 const checkTargets = coreTargets;
 
@@ -38,4 +34,4 @@ function buildPlan({ eventName, ref, draft = false, changedFiles = [], workflowK
   };
 }
 
-module.exports = { coreTargets, guiTargets, androidArchs, checkTargets, buildPlan };
+module.exports = { coreTargets, androidArchs, checkTargets, buildPlan };

@@ -1,21 +1,18 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { coreTargets, guiTargets, androidArchs, buildPlan } = require('./build-config.js');
+const { coreTargets, androidArchs, buildPlan } = require('./build-config.js');
 const prepare = require('./prepare-build.js');
 const { expectedJobs, checkResults } = require('./check-build-results.js');
 
-test('PC builds only Linux/macOS/Windows x86-64; Android builds ARM64 only', () => {
+test('core builds Linux x86-64/ARM64 and Windows x86-64 only; Android checks ARM64 only', () => {
   assert.equal(coreTargets.length, 3);
-  assert.equal(guiTargets.length, 2);
   assert.equal(new Set(coreTargets.map(t => t.target)).size, 3);
-  assert.equal(new Set(guiTargets.map(t => t.target)).size, 2);
-  assert.deepEqual(androidArchs, ['aarch64']);
-  assert.deepEqual(guiTargets.map(t => t.name).sort(), [
-    'macos-x86_64', 'windows-x86_64',
+  assert.deepEqual(coreTargets.map(t => t.name), [
+    'linux-x86_64', 'linux-aarch64', 'windows-x86_64',
   ]);
-  assert.ok([...coreTargets, ...guiTargets].every(t => t.target.startsWith('x86_64-')));
-  assert.ok([...coreTargets, ...guiTargets].every(t => !/freebsd|ohos|magisk/.test(t.target)));
-  assert.equal(coreTargets.find(t => t.name === 'macos-x86_64').os, 'macos-15-intel');
+  assert.deepEqual(androidArchs, ['aarch64']);
+  assert.ok(coreTargets.every(t => !/darwin|freebsd|ohos|magisk/.test(t.target)));
+  assert.equal(coreTargets.find(t => t.name === 'linux-aarch64').os, 'ubuntu-24.04');
 });
 
 test('a main push always builds full artifacts, even for documentation changes', () => {
@@ -118,7 +115,6 @@ test('preparation exports the same full matrices consumed by release validation'
   const outputs = await prepared({ eventName: 'workflow_dispatch', ref: 'refs/heads/main', payload: {} });
   assert.equal(outputs.full, 'true');
   assert.deepEqual(JSON.parse(outputs.core_matrix).include, coreTargets);
-  assert.deepEqual(JSON.parse(outputs.gui_matrix).include, guiTargets);
   assert.deepEqual(JSON.parse(outputs.android_matrix).arch, androidArchs);
 });
 
@@ -189,12 +185,13 @@ test('aggregate requires the Android check even when no APK is being packaged', 
 
 test('build and CI have independent results and avoid full-build pre-checks', () => {
   const full = results(buildPlan({ eventName: 'push', ref: 'refs/heads/main' })).prepare.outputs;
-  assert.deepEqual(Object.keys(expectedJobs(full)).sort(), ['android', 'core', 'frontend', 'gui']);
+  assert.deepEqual(Object.keys(expectedJobs(full)).sort(),
+    ['core-linux-aarch64', 'core-linux-x86_64', 'core-windows-x86_64', 'frontend', 'magisk']);
   const checks = expectedJobs(full, 'check');
   assert.equal(checks.check, false);
   assert.equal(checks.android, false);
   assert.equal(checks['ci-scripts'], true);
-  assert.ok(!('core' in checks) && !('gui' in checks));
+  assert.ok(!('core-linux-x86_64' in checks) && !('magisk' in checks));
   assert.throws(() => expectedJobs(full, 'unknown'), /Unknown workflow kind/);
 });
 

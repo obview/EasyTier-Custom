@@ -37,8 +37,6 @@ jobs:
       go: ${{ steps.plan.outputs.go }}
       js: ${{ steps.plan.outputs.js }}
       nix: ${{ steps.plan.outputs.nix }}
-      core_matrix: ${{ steps.plan.outputs.core_matrix }}
-      gui_matrix: ${{ steps.plan.outputs.gui_matrix }}
       android_matrix: ${{ steps.plan.outputs.android_matrix }}
       check_matrix: ${{ steps.plan.outputs.check_matrix }}
     steps:

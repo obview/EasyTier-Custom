@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { coreTargets, guiTargets, androidArchs, checkTargets, buildPlan } = require('./build-config.js');
+const { coreTargets, androidArchs, checkTargets, buildPlan } = require('./build-config.js');
 
 module.exports = async ({ github, context, core, workflowKind = 'build' }) => {
   let changedFiles = [];
@@ -32,7 +32,7 @@ module.exports = async ({ github, context, core, workflowKind = 'build' }) => {
     draft: context.payload.pull_request?.draft ?? false, changedFiles, workflowKind,
   });
   for (const [key, value] of Object.entries(plan)) core.setOutput(key, String(value));
-  for (const [key, value] of Object.entries({ core: coreTargets, gui: guiTargets, android: androidArchs, check: checkTargets })) {
+  for (const [key, value] of Object.entries({ core: coreTargets, android: androidArchs, check: checkTargets })) {
     core.setOutput(`${key}_matrix`, JSON.stringify(key === 'android' ? { arch: value } : { include: value }));
   }
   core.info(`Build plan: ${JSON.stringify(plan)}`);

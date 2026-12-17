@@ -26,17 +26,16 @@ PR/develop 按相关路径检查，Go、JavaScript Hosts、Nix 保留独立路�
 
 | 产物 | 目标 / 可下载产物数量 |
 | --- | --- |
-| Core/CLI/Web | Linux、macOS、Windows，仅 x86-64 / 3 |
-| 桌面 GUI | macOS、Windows，仅 x86-64 / 2 |
-| Android APK | 仅 ARM64 手机，aarch64（arm64-v8a）/ 1 |
+| Core/CLI/Web 完整包 | Linux x86-64、Linux ARM64、Windows x86-64 / 3 |
+| Linux 普通节点包（core + cli，无控制台） | Linux x86-64、Linux ARM64 / 2 |
+| Magisk 模块（含 WebUI） | ARM64 手机 / 1 |
 
-共 **6 份发布产物**。Windows 命令行与 GUI 使用独立任务、独立产物；macOS 使用
-Intel runner。Linux x64 包含 mini，验证静态链接和启动；Windows 打包网络驱动并
+共 **6 份发布产物**。每个核心目标是独立任务，Magisk 组包只等 Linux ARM64。Linux x64 包含 mini，验证静态链接和启动；Windows 打包网络驱动并
 验证运行库依赖。Linux/Windows 使用实际分发的 Core 和内嵌 Web 做网络创建冒烟测试。
 
 分发产物使用 Release 模式。mini 在 Release 基础上优化体积，Tauri 桌面和 Android
 沿用默认 Release，只收集 `release` 目录。默认未签名/未公证；手动 `sign_windows`
-启用命令行程序 SignPath 测试签名，`sign_macos` 启用 macOS GUI 签名、公证，需对应 secrets。
+启用命令行程序 SignPath 测试签名，需对应 secrets。
 
 编译工作流集中生成 proto、公共库、VPN 插件 API、Web、配置生成器 WASM 和 GUI 资源，
 各平台通过当前运行限定的内部缓存复用，不上传前端资源产物。
@@ -58,12 +57,12 @@ main 推送时由 EasyTier Build 正式编译这些目标，省去重复预检�
 
 | 下载文件 | 内容 |
 | --- | --- |
-| `easytier-linux-x86_64.tar.gz` | 命令行程序、提交记录及校验和 |
-| `easytier-macos-x86_64.tar.gz` | 命令行程序、提交记录及校验和 |
+| `easytier-linux-x86_64.tar.gz` | 完整命令行程序（含控制台）、提交记录及校验和 |
+| `easytier-linux-aarch64.tar.gz` | 完整命令行程序（含控制台）、提交记录及校验和 |
 | `easytier-windows-x86_64.zip` | 命令行程序、网络驱动、提交记录及校验和 |
-| `easytier-gui-windows-x86_64.exe` | Windows GUI 安装程序 |
-| `easytier-gui-macos-x86_64.dmg` | macOS GUI 安装程序 |
-| `easytier-mobile-android-aarch64.apk` | ARM64 Android 安装程序 |
+| `easytier-linux-x86_64-node.tar.gz` | 普通节点 core 和 cli（无控制台、无 mini）、提交记录及校验和 |
+| `easytier-linux-aarch64-node.tar.gz` | 普通节点 core 和 cli（无控制台）、提交记录及校验和 |
+| `easytier-magisk-custom-v<version>-<short-sha>.zip` | Magisk 模块含 WebUI（无控制台程序） |
 
 命令行包只需解压一次，tar 保留 Unix 可执行权限。EXE、DMG、APK 下载即为安装文件。
 Web 面板和配置生成器内嵌在命令行包的 `easytier-web-embed` 中，不另提供 Web 包，

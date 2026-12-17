@@ -1,0 +1,140 @@
+name: EasyTier Core Build
+
+# Reusable single-target core build. Splitting the old matrix into one job per
+# target lets downstream jobs (Magisk packaging) depend on exactly the target
+# they need instead of waiting for every platform.
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: Package name suffix, e.g. linux-x86_64
+        type: string
+        required: true
+      target:
+        description: Rust target triple
+        type: string
+        required: true
+      os:
+        description: Runner label
+        type: string
+        required: true
+      features:
+        description: Cargo features for the core binaries
+        type: string
+        required: true
+      sign_windows:
+        description: Submit Windows command-line binaries for SignPath test signing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: CLI (${{ inputs.name }})
+    timeout-minutes: 120
+    runs-on: ${{ inputs.os }}
+    env:
+      TARGET: ${{ inputs.target }}
+      FEATURES: ${{ inputs.features }}
+      ARTIFACT_NAME: easytier-${{ inputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ inputs.target }}
+          token: ${{ github.token }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: ./.github/actions/shared-resources
+        with:
+          mode: restore
+          name: frontend
+          path: frontend-assets.tar.gz
+      - run: tar -xzf frontend-assets.tar.gz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core-release-${{ inputs.target }}
+      - uses: mlugg/setup-zig@v2
+        if: runner.os == 'Linux'
+        with:
+          version: 0.16.0
+          use-cache: true
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-zigbuild@0.23.2
+      - name: Build command-line programs
+        run: bash .github/scripts/build-core.sh
+      - name: Verify Windows runtime dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./.github/scripts/verify-windows-runtime.ps1 -Binary (Get-ChildItem artifacts/*.exe).FullName
+      - name: Prepare optional Windows signing
+        if: runner.os == 'Windows' && inputs.sign_windows
+        run: |
+          mkdir -p signpath-artifacts
+          cp artifacts/*.exe signpath-artifacts/
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Windows' && inputs.sign_windows
+        id: signpath
+        with:
+          name: signpath-unsigned-${{ inputs.name }}
+          path: signpath-artifacts/*.exe
+          retention-days: 1
+          if-no-files-found: error
+      - uses: signpath/github-action-submit-signing-request@v2
+        if: runner.os == 'Windows' && inputs.sign_windows
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 368cf38d-86d5-4bfe-a1fa-82a50dce7e9f
+          project-slug: EasyTier
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.signpath.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signpath-signed-artifacts
+      - name: Use signed Windows binaries
+        if: runner.os == 'Windows' && inputs.sign_windows
+        run: cp signpath-signed-artifacts/*.exe artifacts/
+      - name: Install browser smoke-test dependencies
+        if: inputs.name == 'linux-x86_64' || inputs.name == 'windows-x86_64'
+        uses: ./.github/actions/prepare-pnpm
+      - name: Verify network creation with shipped Core and embedded Web
+        if: inputs.name == 'linux-x86_64' || inputs.name == 'windows-x86_64'
+        run: |
+          pnpm --dir easytier-web/frontend exec playwright install --with-deps chromium
+          EASYTIER_SMOKE_BIN_DIR="$PWD/artifacts" pnpm --dir easytier-web/frontend exec node --test tests/local-config-creation.test.mjs
+      - name: Package full binaries with checksums and Unix executable permissions
+        id: package
+        run: node .github/scripts/package-build.js "$ARTIFACT_NAME" artifacts dist "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.path }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+      # Node-only tarball for plain VPS nodes: same compiled core/cli, no
+      # embedded Web console and no mini. Packaging only, no extra compile.
+      - name: Package node-only Linux tarball (core and cli, no Web console)
+        if: runner.os == 'Linux'
+        id: package-node
+        run: |
+          mkdir -p node-artifacts
+          cp artifacts/easytier-core artifacts/easytier-cli node-artifacts/
+          chmod 755 node-artifacts/easytier-core node-artifacts/easytier-cli
+          node .github/scripts/package-build.js "$ARTIFACT_NAME-node" node-artifacts dist-node "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          path: ${{ steps.package-node.outputs.path }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error

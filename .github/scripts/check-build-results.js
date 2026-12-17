@@ -1,7 +1,10 @@
 const expectedJobs = (plan, kind = 'build') => {
   if (kind === 'build') return {
     frontend: plan.frontend === 'true',
-    core: plan.full === 'true', gui: plan.full === 'true', android: plan.full === 'true',
+    'core-linux-x86_64': plan.full === 'true',
+    'core-linux-aarch64': plan.full === 'true',
+    'core-windows-x86_64': plan.full === 'true',
+    magisk: plan.full === 'true',
   };
   if (kind !== 'check') throw new Error(`Unknown workflow kind: ${kind}`);
   return {

@@ -1,5 +1,5 @@
 const BUILD_PATH = '.github/workflows/build.yml';
-const { expectedArtifacts, validDigest } = require('./validate-release-builds.js');
+const { expectedArtifacts, validDigest, matchesExpected } = require('./validate-release-builds.js');
 // Bounded migration for artifacts left by the retired split build workflows.
 // Remove this set after 2027-01-31, when runs from those workflows can no
 // longer exist in the default artifact retention window.
@@ -37,8 +37,9 @@ module.exports = async ({ github, context, core, now = Date.now() }) => {
   const currentArtifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
     ...repo, run_id: current.id, per_page: 100,
   });
-  const selected = expectedArtifacts().map(({ name }) => {
-    const matches = currentArtifacts.filter(artifact => artifact.name === name);
+  const selected = expectedArtifacts().map(expected => {
+    const { name } = expected;
+    const matches = currentArtifacts.filter(artifact => matchesExpected(artifact, expected));
     const artifact = matches[0];
     const source = artifact?.workflow_run;
     if (matches.length !== 1 || !Number.isSafeInteger(artifact.id) || artifact.id <= 0 ||

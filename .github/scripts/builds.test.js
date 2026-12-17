@@ -19,9 +19,9 @@ function fixture() {
     id: 123, workflow_id: 12, path: workflow.path, status: 'completed', conclusion: 'success',
     event: 'push', head_branch: 'main', head_sha: commit, repository, head_repository: repository,
   };
-  const artifacts = expectedArtifacts().map(({ name }, index) => ({
-    id: index + 1, name, expired: false, expires_at: '2026-12-01T00:00:00Z', size_in_bytes: 100,
-    digest: `sha256:${sha256(name)}`,
+  const artifacts = expectedArtifacts().map(({ name, pattern }, index) => ({
+    id: index + 1, name: pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : name, expired: false, expires_at: '2026-12-01T00:00:00Z', size_in_bytes: 100,
+    digest: `sha256:${sha256(pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : name)}`,
     workflow_run: { id: run.id, repository_id: 1, head_repository_id: 1, head_sha: commit },
   }));
   const outputs = {};
@@ -51,19 +51,21 @@ function fixture() {
   return { args, run, artifacts, workflow, outputs };
 }
 
-test('release allowlist has three x86-64 Core, two desktop GUI, and Android ARM64 artifacts', () => {
+test('release allowlist has three full core, two node-only Linux, and Magisk artifacts', () => {
   const expected = expectedArtifacts();
   assert.equal(expected.length, 6);
-  assert.deepEqual(expected.filter(a => a.kind === 'archive').map(a => a.name),
-    ['easytier-linux-x86_64.tar.gz', 'easytier-macos-x86_64.tar.gz', 'easytier-windows-x86_64.zip']);
-  assert.deepEqual(expected.filter(a => a.name.startsWith('easytier-gui-')).map(a => a.name),
-    ['easytier-gui-macos-x86_64.dmg', 'easytier-gui-windows-x86_64.exe']);
-  assert.deepEqual(expected.filter(a => a.name.startsWith('easytier-mobile-android-')).map(a => a.name),
-    ['easytier-mobile-android-aarch64.apk']);
+  assert.deepEqual(expected.map(a => a.name), [
+    'easytier-linux-x86_64.tar.gz',
+    'easytier-linux-aarch64.tar.gz',
+    'easytier-windows-x86_64.zip',
+    'easytier-linux-x86_64-node.tar.gz',
+    'easytier-linux-aarch64-node.tar.gz',
+    'easytier-magisk-custom-*.zip',
+  ]);
   assert.ok(expected.every(a => a.filename === a.name && a.name.endsWith(a.extension)));
-  assert.equal(expected.filter(a => a.extension === '.zip').length, 1);
+  assert.equal(expected.filter(a => a.extension === '.zip').length, 2);
   assert.equal(new Set(expected.map(a => a.name)).size, expected.length);
-  assert.ok(expected.every(a => !/ohos|magisk|freebsd|gui-linux|web-dashboard/i.test(a.name)));
+  assert.ok(expected.every(a => !/ohos|freebsd|gui|mobile|macos|web-dashboard/i.test(a.name)));
 });
 
 test('release accepts completed full main pushes and selects only required artifact IDs', async () => {
@@ -136,7 +138,7 @@ test('release rejects invalid run inputs before making API calls', async () => {
 test('release requires every artifact and rejects duplicate ambiguity even if one copy expired', async () => {
   const missing = fixture();
   missing.artifacts.pop();
-  await assert.rejects(validate(missing.args), /exactly one easytier-mobile-android-aarch64.apk artifact, found 0/);
+  await assert.rejects(validate(missing.args), /exactly one easytier-magisk-custom-\*\.zip artifact, found 0/);
   const duplicate = fixture();
   duplicate.artifacts.push({ ...duplicate.artifacts[0], id: 999, expired: true });
   await assert.rejects(validate(duplicate.args), /exactly one easytier-linux-x86_64.tar.gz artifact, found 2/);
@@ -187,12 +189,13 @@ async function downloaded(t) {
   await fs.mkdir(sourceDir);
   const artifacts = [];
   for (const artifact of expectedArtifacts()) {
-    const target = path.join(sourceDir, artifact.name);
+    const actualName = artifact.pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : artifact.name;
+    const target = path.join(sourceDir, actualName);
     await fs.mkdir(target);
-    const filename = artifact.filename;
+    const filename = actualName;
     const content = Buffer.from(`native or prebuilt bytes: ${filename}\n`);
     await fs.writeFile(path.join(target, filename), content);
-    artifacts.push({ name: artifact.name, digest: `sha256:${sha256(content)}` });
+    artifacts.push({ name: actualName, digest: `sha256:${sha256(content)}` });
   }
   return { sourceDir, destinationDir: path.join(dir, 'assets'), commit, artifacts };
 }
@@ -203,9 +206,9 @@ test('release preserves archive/installer bytes and creates combined commit/chec
   assert.equal(names.length, expectedArtifacts().length + 2);
   assert.ok(names.every(name => !name.startsWith('easytier-web-dashboard')));
   for (const artifact of expectedArtifacts()) {
-    const name = artifact.filename;
+    const name = artifact.pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : artifact.filename;
     assert.deepEqual(await fs.readFile(path.join(args.destinationDir, name)),
-      await fs.readFile(path.join(args.sourceDir, artifact.name, name)));
+      await fs.readFile(path.join(args.sourceDir, name, name)));
   }
   assert.equal(await fs.readFile(path.join(args.destinationDir, 'COMMIT.txt'), 'utf8'), `${commit}\n`);
   const checksums = await fs.readFile(path.join(args.destinationDir, 'SHA256SUMS'), 'utf8');
@@ -245,8 +248,9 @@ test('release preparation requires a single same-named file in each raw product 
   for (const artifact of expectedArtifacts()) {
     for (const change of ['missing', 'wrong-name', 'extra-installer', 'commit', 'checksums', 'nested-directory']) {
       const args = await downloaded(t);
-      const dir = path.join(args.sourceDir, artifact.name);
-      const file = path.join(dir, artifact.filename);
+      const actualName = artifact.pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : artifact.name;
+      const dir = path.join(args.sourceDir, actualName);
+      const file = path.join(dir, actualName);
       if (change === 'missing') await fs.unlink(file);
       if (change === 'wrong-name') await fs.rename(file, path.join(dir, 'unexpected' + artifact.extension));
       if (change === 'extra-installer') await fs.writeFile(path.join(dir, 'second' + artifact.extension), 'extra');
@@ -266,7 +270,8 @@ test('release preparation rejects empty or corrupted archive and installer bytes
   for (const artifact of expectedArtifacts()) {
     for (const content of ['', 'changed download']) {
       const args = await downloaded(t);
-      await fs.writeFile(path.join(args.sourceDir, artifact.name, artifact.filename), content);
+      const actualName = artifact.pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : artifact.name;
+      await fs.writeFile(path.join(args.sourceDir, actualName, actualName), content);
       await assert.rejects(prepareReleaseAssets(args), content ? /checksum mismatch/ : /is empty/);
       await assert.rejects(fs.stat(args.destinationDir), { code: 'ENOENT' });
     }

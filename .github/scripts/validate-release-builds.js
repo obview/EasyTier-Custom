@@ -1,21 +1,29 @@
 const BUILD_PATH = '.github/workflows/build.yml';
 
-// Keep release completeness tied to the same target list that creates the build matrix.
+// Keep release completeness tied to the same target list that creates the build.
+// Exactly six packages: three full core archives, two node-only Linux tarballs
+// (core + cli, no embedded Web console) and the Magisk module zip, whose file
+// name embeds the version and short commit, so it is matched by pattern.
+const MAGISK_ARTIFACT_PATTERN = /^easytier-magisk-custom-v\d+\.\d+\.\d+-[a-f\d]{8}\.zip$/;
 function expectedArtifacts() {
-  const { coreTargets, guiTargets, androidArchs } = require('./build-config.js');
+  const { coreTargets } = require('./build-config.js');
   return [
     ...coreTargets.map(({ target, name }) => {
       const extension = target.includes('windows') ? '.zip' : '.tar.gz';
       return { name: `easytier-${name}${extension}`, kind: 'archive', extension };
     }),
-    ...guiTargets.map(({ target, name }) => {
-      const extension = target.includes('windows') ? '.exe' : '.dmg';
-      return { name: `easytier-gui-${name}${extension}`, kind: 'native', extension };
-    }),
-    ...androidArchs.map(arch => ({
-      name: `easytier-mobile-android-${arch}.apk`, kind: 'native', extension: '.apk',
+    ...coreTargets.filter(({ target }) => target.includes('linux')).map(({ name }) => ({
+      name: `easytier-${name}-node.tar.gz`, kind: 'archive', extension: '.tar.gz',
     })),
+    {
+      name: 'easytier-magisk-custom-*.zip', kind: 'archive', extension: '.zip',
+      pattern: MAGISK_ARTIFACT_PATTERN,
+    },
   ].map(artifact => ({ ...artifact, filename: artifact.name }));
+}
+
+function matchesExpected(artifact, expected) {
+  return expected.pattern ? expected.pattern.test(artifact.name) : artifact.name === expected.name;
 }
 
 const validDigest = digest => typeof digest === 'string' && /^sha256:[a-f\d]{64}$/.test(digest);
@@ -47,7 +55,7 @@ async function validate({ github, context, core, now = Date.now(), runId = proce
     ...repo, run_id: runId, per_page: 100,
   });
   const selected = expectedArtifacts().map(expected => {
-    const matches = artifacts.filter(artifact => artifact.name === expected.name);
+    const matches = artifacts.filter(artifact => matchesExpected(artifact, expected));
     if (matches.length !== 1) {
       throw new Error(`Build run ${runId}: expected exactly one ${expected.name} artifact, found ${matches.length}.`);
     }
@@ -94,29 +102,30 @@ async function prepareReleaseAssets({ sourceDir, destinationDir, commit, artifac
   if (!Array.isArray(artifacts) || artifacts.length !== expected.length || artifacts.some(artifact =>
     !artifact || typeof artifact !== 'object' || Array.isArray(artifact) ||
     Object.keys(artifact).length !== 2 || !Object.hasOwn(artifact, 'name') || !Object.hasOwn(artifact, 'digest') ||
-    !expected.some(product => product.name === artifact.name) || !validDigest(artifact.digest)) ||
+    !expected.some(product => matchesExpected(artifact, product)) || !validDigest(artifact.digest)) ||
     new Set(artifacts.map(artifact => artifact.name)).size !== expected.length) {
     throw new Error('Validated artifact metadata must contain exactly one name and API SHA256 digest for every release product.');
   }
   const metadata = new Map(artifacts.map(artifact => [artifact.name, artifact.digest]));
   const directories = await fs.readdir(sourceDir, { withFileTypes: true });
   if (directories.length !== expected.length || directories.some(entry => !entry.isDirectory() ||
-      !expected.some(artifact => artifact.name === entry.name))) {
+      !expected.some(artifact => matchesExpected(entry, artifact)))) {
     throw new Error('Downloaded artifacts do not match the validated release allowlist.');
   }
   const assets = [];
   for (const artifact of expected) {
-    const dir = path.join(sourceDir, artifact.name);
+    const actualName = [...metadata.keys()].find(name => matchesExpected({ name }, artifact));
+    const dir = path.join(sourceDir, actualName);
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    if (entries.length !== 1 || !entries[0].isFile() || entries[0].name !== artifact.filename) {
-      throw new Error(`${artifact.name} must contain only its same-named product file.`);
+    if (entries.length !== 1 || !entries[0].isFile() || entries[0].name !== actualName) {
+      throw new Error(`${actualName} must contain only its same-named product file.`);
     }
-    const file = path.join(dir, artifact.filename);
-    if ((await fs.stat(file)).size <= 0) throw new Error(`${artifact.name} is empty.`);
-    if (`sha256:${await hash(file)}` !== metadata.get(artifact.name)) {
-      throw new Error(`${artifact.name}: checksum mismatch with the validated API artifact digest.`);
+    const file = path.join(dir, actualName);
+    if ((await fs.stat(file)).size <= 0) throw new Error(`${actualName} is empty.`);
+    if (`sha256:${await hash(file)}` !== metadata.get(actualName)) {
+      throw new Error(`${actualName}: checksum mismatch with the validated API artifact digest.`);
     }
-    assets.push({ name: artifact.filename, file });
+    assets.push({ name: actualName, file });
   }
   // Validate every input before creating output, and refuse to overwrite a previous preparation.
   await fs.mkdir(destinationDir);
@@ -134,3 +143,4 @@ module.exports = validate;
 module.exports.expectedArtifacts = expectedArtifacts;
 module.exports.prepareReleaseAssets = prepareReleaseAssets;
 module.exports.validDigest = validDigest;
+module.exports.matchesExpected = matchesExpected;

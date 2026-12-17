@@ -42,8 +42,8 @@ function fixture() {
   artifacts.push({ id: 999, name: 'unassociated' });
   const deleted = [];
   const reads = [];
-  const currentArtifacts = expectedArtifacts().map(({ name }, index) => ({
-    id: 1000 + index, name, expired: false, expires_at: '2026-12-01T00:00:00Z', size_in_bytes: 100,
+  const currentArtifacts = expectedArtifacts().map(({ name, pattern }, index) => ({
+    id: 1000 + index, name: pattern ? 'easytier-magisk-custom-v2.7.0-12345678.zip' : name, expired: false, expires_at: '2026-12-01T00:00:00Z', size_in_bytes: 100,
     digest: `sha256:${'a'.repeat(64)}`,
     workflow_run: { id: 100, repository_id: 1, head_repository_id: 1, head_sha: current.head_sha },
   }));
@@ -197,7 +197,7 @@ test('cleanup stops on API errors other than an unknown run', async () => {
 test('cleanup requires every new product before removing older usable products', async () => {
   const f = fixture();
   f.currentArtifacts.pop();
-  await assert.rejects(prune(f.args), /exactly one complete, valid easytier-mobile-android-aarch64.apk/);
+  await assert.rejects(prune(f.args), /exactly one complete, valid easytier-magisk-custom-\*\.zip/);
   assert.deepEqual(f.deleted, []);
   assert.deepEqual(f.reads, [100]);
 });

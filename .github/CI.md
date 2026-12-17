@@ -28,21 +28,19 @@ FreeBSD builds and Linux GUI installers are removed. Platform source remains.
 
 | Product | Targets / downloadable artifact count |
 | --- | --- |
-| Core/CLI/Web | Linux, macOS and Windows, x86-64 only / 3 |
-| Desktop GUI | macOS and Windows, x86-64 only / 2 |
-| Android APK | ARM64 phones only: aarch64 (arm64-v8a) / 1 |
+| Core/CLI/Web (full) | Linux x86-64, Linux ARM64, Windows x86-64 / 3 |
+| Node-only Linux (core + cli, no Web console) | Linux x86-64, Linux ARM64 / 2 |
+| Magisk module with WebUI | ARM64 phones / 1 |
 
-There are **6 product artifacts**. Windows CLI and GUI remain separate jobs and
-artifacts. macOS uses an Intel runner. Linux x64 includes mini, verifies static
+There are **6 product artifacts**. Each core target is its own job so Magisk
+packaging waits only for Linux ARM64. Linux x64 includes mini, verifies static
 linking and executable startup. Windows packages network drivers and verifies
 runtime dependencies. Linux/Windows run the network-creation browser smoke test
 against the shipped Core and embedded Web binaries.
 
-Product builds use Release mode. Mini inherits Release with size optimizations;
-Tauri desktop/Android builds use their default Release mode and collect only
-`release` outputs. Signing/notarization is optional: manual `sign_windows`
-enables SignPath test signing for command-line binaries, and `sign_macos`
-enables signed, notarized GUI DMGs. Corresponding repository secrets are needed.
+Product builds use Release mode. Mini inherits Release with size optimizations.
+Signing is optional: manual `sign_windows` enables SignPath test signing for
+command-line binaries. Corresponding repository secrets are needed.
 
 The build workflow generates proto, shared library, VPN plugin API, Web,
 configuration-generator WASM and GUI assets once. Platform jobs download these
@@ -71,15 +69,14 @@ unarchived uploads (`actions/upload-artifact@v7`, `archive: false`):
 
 | Download | Contents |
 | --- | --- |
-| `easytier-linux-x86_64.tar.gz` | Command-line programs, commit and checksums |
-| `easytier-macos-x86_64.tar.gz` | Command-line programs, commit and checksums |
+| `easytier-linux-x86_64.tar.gz` | Full command-line programs incl. Web console, commit and checksums |
+| `easytier-linux-aarch64.tar.gz` | Full command-line programs incl. Web console, commit and checksums |
 | `easytier-windows-x86_64.zip` | Command-line programs, network drivers, commit and checksums |
-| `easytier-gui-windows-x86_64.exe` | Windows GUI installer |
-| `easytier-gui-macos-x86_64.dmg` | macOS GUI installer |
-| `easytier-mobile-android-aarch64.apk` | ARM64 Android application |
+| `easytier-linux-x86_64-node.tar.gz` | Node-only core and cli (no Web console, no mini), commit and checksums |
+| `easytier-linux-aarch64-node.tar.gz` | Node-only core and cli (no Web console), commit and checksums |
+| `easytier-magisk-custom-v<version>-<short-sha>.zip` | Magisk module with WebUI (no Web console binary) |
 
 Command-line archives need one extraction and preserve Unix executable modes.
-EXE, DMG and APK downloads are the installer itself, without an additional ZIP.
 The dashboard and configuration generator ship inside `easytier-web-embed` in
 the command-line packages; there is no separate Web download and no standalone
 `easytier-web` binary. Per-file SHA-256
