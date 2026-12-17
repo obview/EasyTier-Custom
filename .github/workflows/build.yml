@@ -348,6 +348,51 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  magisk:
+    name: Magisk module (linux-aarch64)
+    needs: [prepare, frontend, core]
+    if: needs.prepare.outputs.full == 'true'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/shared-resources
+        with:
+          mode: restore
+          name: frontend
+          path: frontend-assets.tar.gz
+      - run: tar -xzf frontend-assets.tar.gz
+      - uses: actions/download-artifact@v7
+        with:
+          name: easytier-linux-aarch64.tar.gz
+          path: core-artifact
+      - name: Assemble Magisk module with WebUI
+        run: |
+          set -euo pipefail
+          test -s easytier-web/frontend/dist/config-generator/index.html
+          mkdir -p core-bin module
+          tar --no-same-owner -xzf core-artifact/easytier-linux-aarch64.tar.gz -C core-bin
+          cp -R easytier-contrib/easytier-magisk/. module/
+          cp core-bin/easytier-core core-bin/easytier-cli module/
+          cp core-bin/easytier-web-embed module/easytier-web
+          chmod 755 module/easytier-core module/easytier-cli module/easytier-web
+          mkdir -p module/webroot
+          cp -R easytier-web/frontend/dist/config-generator/. module/webroot/
+          test -s module/webroot/index.html
+          version=$(grep '^version =' easytier/Cargo.toml | cut -d '"' -f 2)
+          short_sha=$(echo "$GITHUB_SHA" | cut -c1-8)
+          sed -i "s/^version=.*/version=v${version}-custom-${short_sha}/" module/module.prop
+          sed -i '/^updateJson/d' module/module.prop
+          rm -f module/build.sh module/magisk_update.json
+          (cd module && zip -qr -X "../easytier-magisk-custom-v${version}-${short_sha}.zip" . -x '.git/*')
+          ls -la easytier-magisk-custom-*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: easytier-magisk-custom-*.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
   build-result:
     name: Build result
     needs: [prepare, frontend, core, gui, android]

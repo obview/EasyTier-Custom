@@ -3,6 +3,17 @@ PROPFILE=true
 POSTFSDATA=true
 LATESTARTSERVICE=true
 
+
+# Preserve existing config on upgrade (custom build)
+if [ -f /data/adb/modules/easytier_magisk/config/config.toml ]; then
+  cp -f /data/adb/modules/easytier_magisk/config/config.toml $MODPATH/config/config.toml
+  ui_print "已保留原有 config.toml"
+fi
+if [ -f /data/adb/modules/easytier_magisk/config/command_args ]; then
+  cp -f /data/adb/modules/easytier_magisk/config/command_args $MODPATH/config/command_args
+  ui_print "已保留原有 command_args"
+fi
+
 set_perm_recursive $MODPATH 0 0 0777 0777
 
 ui_print "系统架构为：$ARCH"
