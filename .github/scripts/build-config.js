@@ -1,6 +1,7 @@
 // One source of truth for build matrices and release artifact validation.
 const coreTargets = [
   ['x86_64-unknown-linux-musl', 'ubuntu-24.04', 'linux-x86_64'],
+  ['aarch64-unknown-linux-musl', 'ubuntu-24.04', 'linux-aarch64'],
   ['x86_64-apple-darwin', 'macos-15-intel', 'macos-x86_64'],
   ['x86_64-pc-windows-msvc', 'windows-latest', 'windows-x86_64'],
 ].map(([target, os, name]) => ({
