@@ -142,14 +142,17 @@ jobs:
           name: frontend
           path: frontend-assets.tar.gz
       - run: tar -xzf frontend-assets.tar.gz
-      # The artifact download has failed transiently before (retries inside
-      # download-artifact exhausted); retry the whole step twice more.
+      # The core tarball is uploaded with archive: false (raw file, not a
+      # zip), so the download must skip decompression or it tries to unzip
+      # the .tar.gz and fails after retries. Retry the whole step twice
+      # more as well, in case of transient network failures.
       - uses: actions/download-artifact@v7
         id: download-core
         continue-on-error: true
         with:
           name: easytier-linux-aarch64.tar.gz
           path: core-artifact
+          skip-decompress: true
       - name: Clear partial core artifact before retry
         if: steps.download-core.outcome == 'failure'
         run: rm -rf core-artifact
@@ -160,6 +163,7 @@ jobs:
         with:
           name: easytier-linux-aarch64.tar.gz
           path: core-artifact
+          skip-decompress: true
       - name: Clear partial core artifact before final retry
         if: steps.download-core.outcome == 'failure' && steps.download-core-retry.outcome == 'failure'
         run: rm -rf core-artifact
@@ -168,6 +172,7 @@ jobs:
         with:
           name: easytier-linux-aarch64.tar.gz
           path: core-artifact
+          skip-decompress: true
       - name: Assemble Magisk module with WebUI
         run: |
           set -euo pipefail
