@@ -143,36 +143,37 @@ jobs:
           path: frontend-assets.tar.gz
       - run: tar -xzf frontend-assets.tar.gz
       # The core tarball is uploaded with archive: false (raw file, not a
-      # zip), so the download must skip decompression or it tries to unzip
-      # the .tar.gz and fails after retries. Retry the whole step twice
-      # more as well, in case of transient network failures.
-      - uses: actions/download-artifact@v7
-        id: download-core
-        continue-on-error: true
-        with:
-          name: easytier-linux-aarch64.tar.gz
-          path: core-artifact
-          skip-decompress: true
-      - name: Clear partial core artifact before retry
-        if: steps.download-core.outcome == 'failure'
-        run: rm -rf core-artifact
-      - uses: actions/download-artifact@v7
-        id: download-core-retry
-        if: steps.download-core.outcome == 'failure'
-        continue-on-error: true
-        with:
-          name: easytier-linux-aarch64.tar.gz
-          path: core-artifact
-          skip-decompress: true
-      - name: Clear partial core artifact before final retry
-        if: steps.download-core.outcome == 'failure' && steps.download-core-retry.outcome == 'failure'
-        run: rm -rf core-artifact
-      - uses: actions/download-artifact@v7
-        if: steps.download-core.outcome == 'failure' && steps.download-core-retry.outcome == 'failure'
-        with:
-          name: easytier-linux-aarch64.tar.gz
-          path: core-artifact
-          skip-decompress: true
+      # zip). actions/download-artifact cannot extract such artifacts (it
+      # retries and fails), so fetch the raw bytes through the API instead
+      # and verify them against the artifact digest.
+      - name: Download linux-aarch64 core tarball via API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p core-artifact
+          for attempt in 1 2 3; do
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.name == "easytier-linux-aarch64.tar.gz") | "\(.id) \(.digest)"')
+            id=${artifact%% *}
+            digest=${artifact##* }
+            echo "attempt $attempt: artifact $id digest $digest"
+            if [[ -n "$id" ]] && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+                > core-artifact/easytier-linux-aarch64.tar.gz.tmp; then
+              actual=$(sha256sum core-artifact/easytier-linux-aarch64.tar.gz.tmp | cut -d' ' -f1)
+              if [[ "sha256:$actual" == "$digest" ]]; then
+                mv core-artifact/easytier-linux-aarch64.tar.gz.tmp \
+                  core-artifact/easytier-linux-aarch64.tar.gz
+                ls -la core-artifact/
+                exit 0
+              fi
+              echo "digest mismatch: got sha256:$actual"
+            fi
+            rm -f core-artifact/easytier-linux-aarch64.tar.gz.tmp
+            sleep 10
+          done
+          echo "::error::Failed to download easytier-linux-aarch64.tar.gz after 3 attempts"
+          exit 1
       - name: Assemble Magisk module with WebUI
         run: |
           set -euo pipefail
