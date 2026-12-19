@@ -5,9 +5,32 @@ use crate::{
 };
 
 const FEATURE_FAMILY: &str = "p2p-cleanup-";
-// v1 ranks raw transports first when disguise is not initiated. Never mix its
-// cleanup decisions with v2's established-connection ordering.
-const FEATURE_PREFIX: &str = "p2p-cleanup-v2:";
+// v1 ranks raw transports first when disguise is not initiated. v2 settles
+// manual connections by connection ID only. v3 adds the dialer's manual tier,
+// so peers on different versions never mix their cleanup decisions.
+const FEATURE_PREFIX: &str = "p2p-cleanup-v3:";
+
+/// Manual connection tiers, best first. Only the dialer knows the URL it
+/// requested (a listener sees a source address, and a WSS entry behind a CDN
+/// looks like `ws`), so the dialer advertises the tier and the listener
+/// reports it as unknown. Data path selection, cleanup and the fallback
+/// probe all use this single function.
+pub(crate) const MANUAL_TIER_OTHER: u8 = 5;
+/// Ranks after every advertised tier.
+pub(crate) const MANUAL_TIER_UNKNOWN: u8 = 6;
+
+pub(crate) fn manual_tier(url: &url::Url) -> u8 {
+    match url.scheme() {
+        "http3" => 0,
+        "udp" => 1,
+        "wss" => match url.host() {
+            Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => 2,
+            _ => 4,
+        },
+        "tcp" => 3,
+        _ => MANUAL_TIER_OTHER,
+    }
+}
 
 /// The ordering inputs advertised for one connection, independent of whether
 /// this endpoint has enabled cleanup. Keeping this immutable lets a live config
@@ -41,6 +64,8 @@ struct CleanupOffer {
     enabled: bool,
     origin: PeerConnectionOrigin,
     conn_id: uuid::Uuid,
+    /// The manual tier this endpoint dialed; `None` when it did not dial.
+    tier: Option<u8>,
 }
 
 impl CleanupOffer {
@@ -54,8 +79,11 @@ impl CleanupOffer {
                 PeerConnectionOrigin::UdpHolePunch => "udp-punch",
                 PeerConnectionOrigin::Attached => "attached",
             };
+            let tier = self
+                .tier
+                .map_or_else(|| "u".to_owned(), |tier| tier.to_string());
             format!(
-                "{FEATURE_PREFIX}{}:{}:{}:{}:{}:{origin}:{}",
+                "{FEATURE_PREFIX}{}:{}:{}:{}:{}:{origin}:{}:{tier}",
                 self.policy.protocol,
                 u8::from(self.policy.disguise.prefers()),
                 u8::from(self.policy.disguise.requires()),
@@ -105,6 +133,20 @@ impl CleanupOffer {
             if conn_id.is_nil() {
                 return None;
             }
+            let tier = match fields.next()? {
+                "u" => None,
+                tier => {
+                    // One canonical digit: no signs, padding or out-of-range tiers.
+                    let [digit] = tier.as_bytes() else {
+                        return None;
+                    };
+                    let tier = digit.checked_sub(b'0')?;
+                    if tier > MANUAL_TIER_OTHER {
+                        return None;
+                    }
+                    Some(tier)
+                }
+            };
             if fields.next().is_some() {
                 return None;
             }
@@ -116,6 +158,7 @@ impl CleanupOffer {
                 enabled,
                 origin,
                 conn_id,
+                tier,
             });
         }
         policy
@@ -129,16 +172,49 @@ pub(crate) struct CleanupPolicyPair {
 }
 
 impl CleanupPolicyPair {
+    #[cfg(test)]
     pub(crate) fn new(flags: &Flags, origin: PeerConnectionOrigin, conn_id: uuid::Uuid) -> Self {
+        Self::new_with_dialed_url(flags, origin, conn_id, None)
+    }
+
+    /// `dialed_url` is the manual URL this endpoint requested; it is ignored
+    /// unless the connection originates from a manual dial here.
+    pub(crate) fn new_with_dialed_url(
+        flags: &Flags,
+        origin: PeerConnectionOrigin,
+        conn_id: uuid::Uuid,
+        dialed_url: Option<&url::Url>,
+    ) -> Self {
+        let tier = (origin == PeerConnectionOrigin::Manual)
+            .then(|| dialed_url.map_or(MANUAL_TIER_OTHER, manual_tier));
         Self {
             local: CleanupOffer {
                 policy: CleanupPolicySnapshot::from_flags(flags),
                 enabled: flags.close_redundant_conns_when_disguised,
                 origin,
                 conn_id,
+                tier,
             },
             remote: None,
         }
+    }
+
+    /// The connection's manual tier, identical at both endpoints once the
+    /// handshake has exchanged offers: only the dialer advertises one.
+    pub(crate) fn manual_tier(&self) -> u8 {
+        [
+            self.local.tier,
+            self.remote.as_ref().and_then(|offer| offer.tier),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(MANUAL_TIER_UNKNOWN)
+    }
+
+    /// Shared total order of manual connections: tier, then connection IDs.
+    pub(crate) fn manual_order_key(&self) -> Option<(u8, (uuid::Uuid, uuid::Uuid))> {
+        Some((self.manual_tier(), self.shared_connection_key()?))
     }
 
     pub(crate) fn feature(&self) -> Option<String> {
@@ -277,7 +353,7 @@ mod tests {
             vec![],
             vec!["liveness-echo-v1"],
             vec!["p2p-cleanup-v1:tcp:0:0:0"],
-            vec!["p2p-cleanup-v3:tcp:0:0:0"],
+            vec!["p2p-cleanup-v4:tcp:0:0:0"],
             vec!["p2p-cleanup-v1:TCP:0:0:0"],
             vec!["p2p-cleanup-v1::0:0:0"],
             vec!["p2p-cleanup-v1:tcp:2:0:0"],
@@ -305,8 +381,8 @@ mod tests {
             feature.replace(":0:0:0:", ":2:0:0:"),
             feature.replace(":direct:", ":unknown:"),
             format!("{feature}:extra"),
-            "p2p-cleanup-v2:tcp:0:0:0:0:direct:not-a-uuid".to_owned(),
-            "p2p-cleanup-v2:tcp:0:0:0:0:direct:00000000-0000-0000-0000-000000000000".to_owned(),
+            "p2p-cleanup-v3:tcp:0:0:0:0:direct:not-a-uuid:u".to_owned(),
+            "p2p-cleanup-v3:tcp:0:0:0:0:direct:00000000-0000-0000-0000-000000000000:u".to_owned(),
         ] {
             assert!(
                 CleanupOffer::from_features(std::slice::from_ref(&invalid)).is_none(),
@@ -323,6 +399,78 @@ mod tests {
             CleanupOffer::from_features(&features).unwrap().feature(),
             Some(features[1].clone())
         );
+    }
+
+    #[test]
+    fn dialer_advertises_the_manual_tier_and_both_ends_agree() {
+        let flags = Flags::default();
+        for (url, tier) in [
+            ("http3://192.0.2.1:28110", 0),
+            ("udp://192.0.2.1:28110", 1),
+            ("wss://192.0.2.1:28112", 2),
+            ("tcp://192.0.2.1:28110", 3),
+            ("wss://et.example.com/", 4),
+            ("ws://192.0.2.1:28111", MANUAL_TIER_OTHER),
+        ] {
+            let url: url::Url = url.parse().unwrap();
+            let mut dialer = CleanupPolicyPair::new_with_dialed_url(
+                &flags,
+                PeerConnectionOrigin::Manual,
+                uuid::Uuid::new_v4(),
+                Some(&url),
+            );
+            // The listener sees only a source address, never the dialed URL.
+            let source: url::Url = "ws6://[2400:cb00::1]:443".parse().unwrap();
+            let mut listener = CleanupPolicyPair::new_with_dialed_url(
+                &flags,
+                PeerConnectionOrigin::Listener,
+                uuid::Uuid::new_v4(),
+                Some(&source),
+            );
+            let feature = dialer.feature().unwrap();
+            assert!(feature.starts_with("p2p-cleanup-v3:"), "{feature}");
+            assert!(feature.ends_with(&format!(":{tier}")), "{feature}");
+            assert!(listener.feature().unwrap().ends_with(":u"));
+            dialer.set_remote_features(&[listener.feature().unwrap()]);
+            listener.set_remote_features(&[dialer.feature().unwrap()]);
+            assert_eq!(dialer.manual_tier(), tier, "{url}");
+            assert_eq!(listener.manual_tier(), tier, "{url}");
+            assert_eq!(dialer.manual_order_key(), listener.manual_order_key());
+        }
+        let mut automatic = policy(&flags);
+        automatic.set_remote_features(&[policy(&flags).feature().unwrap()]);
+        assert_eq!(automatic.manual_tier(), MANUAL_TIER_UNKNOWN);
+    }
+
+    #[test]
+    fn malformed_tiers_and_older_versions_disable_cleanup() {
+        let feature = CleanupPolicyPair::new_with_dialed_url(
+            &Flags::default(),
+            PeerConnectionOrigin::Manual,
+            uuid::Uuid::new_v4(),
+            Some(&"udp://192.0.2.1:28110".parse().unwrap()),
+        )
+        .feature()
+        .unwrap();
+        let (head, _) = feature.rsplit_once(':').unwrap();
+        for invalid in [
+            head.to_owned(),
+            format!("{head}:"),
+            format!("{head}:6"),
+            format!("{head}:01"),
+            format!("{head}:+1"),
+            format!("{head}:x"),
+            format!("{feature}:extra"),
+            feature.replace("p2p-cleanup-v3:", "p2p-cleanup-v2:"),
+        ] {
+            assert!(
+                CleanupOffer::from_features(std::slice::from_ref(&invalid)).is_none(),
+                "{invalid}"
+            );
+        }
+        // A v2 offer (no tier field) is an unknown version to v3.
+        let v2 = head.replace("p2p-cleanup-v3:", "p2p-cleanup-v2:");
+        assert!(CleanupOffer::from_features(&[v2]).is_none());
     }
 
     #[test]

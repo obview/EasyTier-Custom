@@ -619,16 +619,27 @@ impl Peer {
     }
 
     pub(crate) fn has_usable_manual_connection(&self) -> bool {
+        self.usable_manual_tier().is_some()
+    }
+
+    /// The best tier among verified manual connections that the shared
+    /// cleanup ordering covers; `None` when there is none.
+    pub(crate) fn usable_manual_tier(&self) -> Option<u8> {
         let flags = self.context.flags();
-        self.conns.iter().any(|entry| {
-            let conn = entry.value();
-            conn.is_manual()
-                && !conn.is_closed()
-                && conn.get_stats().latency_us > 0
-                && conn.cleanup_policy().matches_current_flags(&flags)
-                && (flags.close_redundant_conns_when_disguised
-                    || self.remote_cleanup_requested.load())
-        })
+        if !(flags.close_redundant_conns_when_disguised || self.remote_cleanup_requested.load()) {
+            return None;
+        }
+        self.conns
+            .iter()
+            .filter(|entry| {
+                let conn = entry.value();
+                conn.is_manual()
+                    && !conn.is_closed()
+                    && conn.get_stats().latency_us > 0
+                    && conn.cleanup_policy().matches_current_flags(&flags)
+            })
+            .map(|entry| entry.value().cleanup_policy().manual_tier())
+            .min()
     }
 
     pub fn has_directly_connected_conn(&self) -> bool {

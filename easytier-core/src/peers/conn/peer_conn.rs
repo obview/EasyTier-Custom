@@ -359,8 +359,14 @@ impl PeerConn {
     ) -> Self {
         let flags = context.flags();
         let conn_id = PeerConnId::new_v4();
-        let cleanup_policy = CleanupPolicyPair::new(&flags, origin, conn_id);
         let tunnel_info = tunnel.info();
+        // A manual tunnel reports the requested URL as its remote address.
+        let dialed_url = tunnel_info
+            .as_ref()
+            .and_then(|info| info.remote_addr.clone())
+            .and_then(|addr| addr.url.parse::<url::Url>().ok());
+        let cleanup_policy =
+            CleanupPolicyPair::new_with_dialed_url(&flags, origin, conn_id, dialed_url.as_ref());
         let (ctrl_sender, _ctrl_receiver) = broadcast::channel(8);
 
         let secure_mode_cfg = context.secure_mode();

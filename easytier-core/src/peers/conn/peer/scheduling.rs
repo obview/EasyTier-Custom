@@ -359,11 +359,12 @@ fn redundant_conn_eligible(
     }
     if replacement.is_manual() {
         // RTT and local IDs can select different winners at the two ends.
-        // A shared, strict order also prevents crossed cleanup of two manual
-        // connections, including when only one endpoint has enabled cleanup.
+        // A shared, strict order (dialer-advertised tier, then connection IDs)
+        // also prevents crossed cleanup of two manual connections, including
+        // when only one endpoint has enabled cleanup.
         return !conn.is_manual()
             || matches!(
-                (replacement.cleanup_policy().shared_connection_key(), conn.cleanup_policy().shared_connection_key()),
+                (replacement.cleanup_policy().manual_order_key(), conn.cleanup_policy().manual_order_key()),
                 (Some(replacement), Some(candidate)) if replacement < candidate
             );
     }
@@ -475,8 +476,10 @@ pub(super) fn select_preferred_conn(conns: &ConnMap, flags: &Flags) -> Option<Ar
                 conn.is_hole_punched() || conn.is_manual() || conn.parallel_target() > 1,
                 conn_protocol_rank(conn, flags).unwrap_or(1),
             );
+            // Manual connections follow the shared tier order, so the data
+            // path and cleanup agree on the same winner at both ends.
             let manual_key = if conn.is_manual() {
-                conn.cleanup_policy().shared_connection_key()
+                conn.cleanup_policy().manual_order_key()
             } else {
                 None
             };

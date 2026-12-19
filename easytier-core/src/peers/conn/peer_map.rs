@@ -232,6 +232,11 @@ impl PeerMap {
             .is_some_and(|peer| peer.has_usable_manual_connection())
     }
 
+    pub(crate) fn usable_manual_tier(&self, peer_id: PeerId) -> Option<u8> {
+        self.get_peer_by_id(peer_id)
+            .and_then(|peer| peer.usable_manual_tier())
+    }
+
     /// Whether the peer already has a connection at least as preferred as
     /// `target_scheme`. `Some(use_disguise)` is fresh route metadata: it is
     /// recorded on the peer (invalidating the cached default connection on

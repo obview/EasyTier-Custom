@@ -29,7 +29,9 @@ use crate::{
     events::{CoreEvent, CoreEventSink},
     foundation::bandwidth::TransmissionWindowSource,
     host::dns::{DnsQuery, DnsResolver},
-    peers::{PeerConnectionOrigin, peer_manager::PeerManagerCore},
+    peers::{
+        PeerConnectionOrigin, conn::cleanup_policy::manual_tier, peer_manager::PeerManagerCore,
+    },
     proto::common::TunnelInfo,
     socket::{
         IpVersion, SocketContext,
@@ -41,6 +43,11 @@ use crate::{
 
 const MANUAL_PREFLIGHT_DEFAULT_PORT: u16 = 1000;
 const MAX_MANUAL_ENDPOINT_HOPS: usize = 16;
+/// A paused URL whose tier beats the peer's live manual connection is probed
+/// with this backoff, so a lower tier fallback can switch back once the better
+/// path recovers without redialing it every reconnect tick.
+const UPGRADE_PROBE_INITIAL: Duration = Duration::from_secs(5);
+const UPGRADE_PROBE_MAX: Duration = Duration::from_secs(60);
 
 fn manual_default_port(url: &Url) -> u16 {
     crate::connectivity::protocol::protocol_default_port(url.scheme()).unwrap_or(11010)
@@ -357,6 +364,8 @@ struct ManualConnectorState {
     removed: DashSet<Url>,
     last_connected_peers: DashMap<Url, PeerId>,
     parallel_retries: DashMap<Url, parallel::RetryState>,
+    /// Next probe time and current delay of paused higher tier URLs.
+    upgrade_probes: DashMap<Url, (Instant, Duration)>,
     state_lock: Mutex<()>,
 }
 
@@ -365,6 +374,7 @@ impl ManualConnectorState {
         let _state_guard = self.state_lock.lock().unwrap();
         self.last_connected_peers.remove(url);
         self.parallel_retries.remove(url);
+        self.upgrade_probes.remove(url);
         if self.connectors.remove(url).is_some() {
             tracing::warn!(%url, "manual connector removed");
             return true;
@@ -381,6 +391,7 @@ impl ManualConnectorState {
         self.connectors.clear();
         self.last_connected_peers.clear();
         self.parallel_retries.clear();
+        self.upgrade_probes.clear();
         for url in self.reconnecting.iter() {
             self.removed.insert(url.key().clone());
         }
@@ -414,6 +425,53 @@ impl ManualConnectorState {
         // Keep this URL available as a fallback, but avoid reopening it until
         // the agreed, verified manual replacement is gone.
         peer_id.is_some_and(peer_has_manual_connection)
+    }
+
+    /// Whether the reconnect loop should dial `url` now. A URL paused by a
+    /// manual connection of the same or a better tier stays paused. A URL
+    /// whose tier beats the live connection (the fallback after it failed)
+    /// is probed with backoff and wins the shared ordering once it is back.
+    fn reconnect_due(
+        &self,
+        url: &Url,
+        url_is_alive: impl FnOnce(&Url) -> bool,
+        peer_manual_tier: impl FnOnce(PeerId) -> Option<u8>,
+        now: Instant,
+    ) -> bool {
+        if url_is_alive(url) {
+            self.upgrade_probes.remove(url);
+            return false;
+        }
+        let Some(peer_id) = self
+            .last_connected_peers
+            .get(url)
+            .map(|entry| *entry.value())
+        else {
+            return true;
+        };
+        match peer_manual_tier(peer_id) {
+            Some(live) if live > manual_tier(url) => {
+                let mut probe = self
+                    .upgrade_probes
+                    .entry(url.clone())
+                    .or_insert((now + UPGRADE_PROBE_INITIAL, UPGRADE_PROBE_INITIAL));
+                let (next_at, delay) = *probe;
+                if now < next_at {
+                    return false;
+                }
+                let delay = (delay * 2).min(UPGRADE_PROBE_MAX);
+                *probe = (now + delay, delay);
+                true
+            }
+            Some(_) => {
+                self.upgrade_probes.remove(url);
+                false
+            }
+            None => {
+                self.upgrade_probes.remove(url);
+                true
+            }
+        }
     }
 }
 
@@ -528,6 +586,7 @@ where
         let _state_guard = self.data.state.state_lock.lock().unwrap();
         restore_interrupted_connectors(&self.data.state);
         self.data.state.parallel_retries.clear();
+        self.data.state.upgrade_probes.clear();
     }
 
     pub fn add_connector(&self, url: Url) -> anyhow::Result<()> {
@@ -655,13 +714,14 @@ where
         tracing::warn!("peer manager is gone, skip manual reconnect");
         return BTreeSet::new();
     };
+    let now = Instant::now();
     let dead_connectors = data
         .state
         .connectors
         .iter()
         .filter_map(|entry| {
             let url = entry.key();
-            (!manual_connection_satisfied(&data.state, &peer_manager, url)).then(|| url.clone())
+            manual_reconnect_due(&data.state, &peer_manager, url, now).then(|| url.clone())
         })
         .collect::<BTreeSet<_>>();
     for url in &dead_connectors {
@@ -678,6 +738,20 @@ fn client_url_is_alive(peer_manager: &PeerManagerCore, url: &Url) -> bool {
         || peer_manager
             .get_foreign_network_client()
             .is_client_url_alive(url)
+}
+
+fn manual_reconnect_due(
+    state: &ManualConnectorState,
+    peer_manager: &PeerManagerCore,
+    url: &Url,
+    now: Instant,
+) -> bool {
+    state.reconnect_due(
+        url,
+        |url| client_url_is_alive(peer_manager, url),
+        |peer_id| peer_manager.usable_manual_tier(peer_id),
+        now,
+    )
 }
 
 fn manual_connection_satisfied(
@@ -1723,6 +1797,76 @@ mod tests {
         assert!(!state.connection_satisfied(&retired, |_| false, |_| false));
         assert!(state.connectors.contains(&retired));
         assert!(state.last_connected_peers.contains_key(&retired));
+    }
+
+    #[test]
+    fn paused_higher_tier_urls_probe_with_backoff_and_lower_tiers_stay_paused() {
+        let state = ManualConnectorState::default();
+        let http3: Url = "http3://192.0.2.1:28110".parse().unwrap();
+        let udp: Url = "udp://192.0.2.1:28110".parse().unwrap();
+        let tcp: Url = "tcp://192.0.2.1:28110".parse().unwrap();
+        let never: Url = "wss://192.0.2.1:28112".parse().unwrap();
+        for url in [&http3, &udp, &tcp, &never] {
+            state.connectors.insert(url.clone());
+        }
+        for url in [&http3, &udp, &tcp] {
+            state.remember_connected_peer(url, 2);
+        }
+        let start = Instant::now();
+        let due = |url: &Url, live: Option<u8>, at: Instant| {
+            state.reconnect_due(url, |_| false, |_| live, at)
+        };
+
+        // The best tier is alive: every other URL to the peer stays paused.
+        assert!(!state.reconnect_due(&http3, |_| true, |_| Some(0), start));
+        assert!(!due(&udp, Some(0), start));
+        assert!(!due(&tcp, Some(0), start));
+        // A URL that never connected keeps the regular reconnect interval.
+        assert!(due(&never, Some(0), start));
+
+        // HTTP3 failed and UDP took over: TCP stays paused, HTTP3 is probed
+        // only after the initial delay and then with doubling backoff.
+        assert!(!due(&tcp, Some(1), start));
+        assert!(!due(&http3, Some(1), start));
+        assert!(!due(&http3, Some(1), start + Duration::from_secs(4)));
+        assert!(due(&http3, Some(1), start + UPGRADE_PROBE_INITIAL));
+        let second = start + UPGRADE_PROBE_INITIAL;
+        assert!(!due(&http3, Some(1), second + Duration::from_secs(9)));
+        assert!(due(&http3, Some(1), second + Duration::from_secs(10)));
+        let mut at = second + Duration::from_secs(10);
+        for _ in 0..8 {
+            at += UPGRADE_PROBE_MAX;
+            assert!(due(&http3, Some(1), at));
+        }
+        assert!(!due(
+            &http3,
+            Some(1),
+            at + UPGRADE_PROBE_MAX - Duration::from_secs(1)
+        ));
+
+        // HTTP3 is back and won: the probe state is dropped, UDP pauses.
+        assert!(!state.reconnect_due(&http3, |_| true, |_| Some(0), at));
+        assert!(!state.upgrade_probes.contains_key(&http3));
+        assert!(!due(&udp, Some(0), at));
+
+        // No usable manual connection at all: dial immediately.
+        assert!(due(&tcp, None, at));
+        assert!(due(&http3, None, at));
+    }
+
+    #[test]
+    fn manual_tiers_follow_the_agreed_order() {
+        use crate::peers::conn::cleanup_policy::MANUAL_TIER_OTHER;
+        let tier = |url: &str| manual_tier(&url.parse().unwrap());
+        assert_eq!(tier("http3://[2001:db8::1]:28110"), 0);
+        assert_eq!(tier("udp://[2001:db8::1]:28110"), 1);
+        assert_eq!(tier("wss://[2001:db8::1]:28112"), 2);
+        assert_eq!(tier("wss://192.0.2.1:28112/"), 2);
+        assert_eq!(tier("tcp://192.0.2.1:28110"), 3);
+        assert_eq!(tier("wss://et.example.com/"), 4);
+        assert_eq!(tier("ws://192.0.2.1:28111"), MANUAL_TIER_OTHER);
+        assert_eq!(tier("quic://192.0.2.1:28110"), MANUAL_TIER_OTHER);
+        assert_eq!(tier("txt://et.example.com"), MANUAL_TIER_OTHER);
     }
 
     #[test]
