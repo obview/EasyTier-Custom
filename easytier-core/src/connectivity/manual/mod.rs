@@ -431,11 +431,17 @@ impl ManualConnectorState {
     /// manual connection of the same or a better tier stays paused. A URL
     /// whose tier beats the live connection (the fallback after it failed)
     /// is probed with backoff and wins the shared ordering once it is back.
+    ///
+    /// `peer_manual_tiers` returns the best shared-order tier (cleanup can
+    /// retire URLs) and the best live tier regardless of ordering. Without a
+    /// shared order (an older peer during a rolling upgrade) nothing was
+    /// retired: worse or equal tiers keep the regular retry so the fallbacks
+    /// stay up, and only a better tier backs off.
     fn reconnect_due(
         &self,
         url: &Url,
         url_is_alive: impl FnOnce(&Url) -> bool,
-        peer_manual_tier: impl FnOnce(PeerId) -> Option<u8>,
+        peer_manual_tiers: impl FnOnce(PeerId) -> (Option<u8>, Option<u8>),
         now: Instant,
     ) -> bool {
         if url_is_alive(url) {
@@ -449,7 +455,13 @@ impl ManualConnectorState {
         else {
             return true;
         };
-        match peer_manual_tier(peer_id) {
+        let (shared, live) = peer_manual_tiers(peer_id);
+        let live = match (shared, live) {
+            (Some(shared), _) => Some(shared),
+            (None, Some(live)) if live > manual_tier(url) => Some(live),
+            _ => None,
+        };
+        match live {
             Some(live) if live > manual_tier(url) => {
                 let mut probe = self
                     .upgrade_probes
@@ -749,7 +761,12 @@ fn manual_reconnect_due(
     state.reconnect_due(
         url,
         |url| client_url_is_alive(peer_manager, url),
-        |peer_id| peer_manager.usable_manual_tier(peer_id),
+        |peer_id| {
+            (
+                peer_manager.usable_manual_tier(peer_id),
+                peer_manager.live_manual_tier(peer_id),
+            )
+        },
         now,
     )
 }
@@ -1814,11 +1831,11 @@ mod tests {
         }
         let start = Instant::now();
         let due = |url: &Url, live: Option<u8>, at: Instant| {
-            state.reconnect_due(url, |_| false, |_| live, at)
+            state.reconnect_due(url, |_| false, |_| (live, live), at)
         };
 
         // The best tier is alive: every other URL to the peer stays paused.
-        assert!(!state.reconnect_due(&http3, |_| true, |_| Some(0), start));
+        assert!(!state.reconnect_due(&http3, |_| true, |_| (Some(0), Some(0)), start));
         assert!(!due(&udp, Some(0), start));
         assert!(!due(&tcp, Some(0), start));
         // A URL that never connected keeps the regular reconnect interval.
@@ -1845,13 +1862,76 @@ mod tests {
         ));
 
         // HTTP3 is back and won: the probe state is dropped, UDP pauses.
-        assert!(!state.reconnect_due(&http3, |_| true, |_| Some(0), at));
+        assert!(!state.reconnect_due(&http3, |_| true, |_| (Some(0), Some(0)), at));
         assert!(!state.upgrade_probes.contains_key(&http3));
         assert!(!due(&udp, Some(0), at));
 
         // No usable manual connection at all: dial immediately.
         assert!(due(&tcp, None, at));
         assert!(due(&http3, None, at));
+    }
+
+    #[test]
+    fn an_older_peer_without_shared_order_backs_off_only_better_tiers() {
+        let state = ManualConnectorState::default();
+        let http3: Url = "http3://192.0.2.1:28110".parse().unwrap();
+        let udp: Url = "udp://192.0.2.1:28110".parse().unwrap();
+        let tcp: Url = "tcp://192.0.2.1:28110".parse().unwrap();
+        for url in [&http3, &udp, &tcp] {
+            state.connectors.insert(url.clone());
+            state.remember_connected_peer(url, 2);
+        }
+        let start = Instant::now();
+        // v2 peer: no shared order, UDP is the best live manual tier.
+        let due =
+            |url: &Url, at: Instant| state.reconnect_due(url, |_| false, |_| (None, Some(1)), at);
+        // A failed lower or equal tier is a lost fallback: retry as usual.
+        assert!(due(&tcp, start));
+        assert!(due(&udp, start));
+        assert!(!state.upgrade_probes.contains_key(&tcp));
+        // The blocked better tier backs off instead of a dial every second.
+        assert!(!due(&http3, start));
+        assert!(!due(&http3, start + Duration::from_secs(1)));
+        assert!(due(&http3, start + UPGRADE_PROBE_INITIAL));
+        assert!(!due(
+            &http3,
+            start + UPGRADE_PROBE_INITIAL + Duration::from_secs(1)
+        ));
+        // Nothing live at all: dial immediately.
+        assert!(state.reconnect_due(&http3, |_| false, |_| (None, None), start));
+    }
+
+    #[test]
+    fn a_probe_that_connects_and_drops_again_restarts_its_backoff() {
+        let state = ManualConnectorState::default();
+        let http3: Url = "http3://192.0.2.1:28110".parse().unwrap();
+        state.connectors.insert(http3.clone());
+        state.remember_connected_peer(&http3, 2);
+        let start = Instant::now();
+        let due = |alive: bool, at: Instant| {
+            state.reconnect_due(&http3, |_| alive, |_| (Some(1), Some(1)), at)
+        };
+
+        // Back off to the cap while UDP carries the traffic.
+        assert!(!due(false, start));
+        let mut at = start + UPGRADE_PROBE_INITIAL;
+        assert!(due(false, at));
+        for _ in 0..6 {
+            at += UPGRADE_PROBE_MAX;
+            assert!(due(false, at));
+        }
+        // The probe connects: state is dropped.
+        assert!(!due(true, at));
+        assert!(!state.upgrade_probes.contains_key(&http3));
+        // It drops again right away: no immediate redial loop, the backoff
+        // restarts from the initial delay.
+        assert!(!due(false, at));
+        assert!(!due(
+            false,
+            at + UPGRADE_PROBE_INITIAL - Duration::from_secs(1)
+        ));
+        assert!(due(false, at + UPGRADE_PROBE_INITIAL));
+        assert_eq!(state.upgrade_probes.len(), 1);
     }
 
     #[test]

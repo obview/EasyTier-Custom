@@ -133,8 +133,13 @@ impl CleanupOffer {
             if conn_id.is_nil() {
                 return None;
             }
+            // Only the dialer of a manual connection knows its tier. A tier
+            // from any other origin, or a manual offer without one, is
+            // malformed: it must not be able to outrank a real dialed path.
             let tier = match fields.next()? {
-                "u" => None,
+                "u" if origin != PeerConnectionOrigin::Manual => None,
+                "u" => return None,
+                _ if origin != PeerConnectionOrigin::Manual => return None,
                 tier => {
                     // One canonical digit: no signs, padding or out-of-range tiers.
                     let [digit] = tier.as_bytes() else {
@@ -200,21 +205,28 @@ impl CleanupPolicyPair {
     }
 
     /// The connection's manual tier, identical at both endpoints once the
-    /// handshake has exchanged offers: only the dialer advertises one.
+    /// handshake has exchanged offers: only the dialer advertises one. The
+    /// dialer trusts its own URL, never a tier the remote end reports.
     pub(crate) fn manual_tier(&self) -> u8 {
-        [
-            self.local.tier,
-            self.remote.as_ref().and_then(|offer| offer.tier),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(MANUAL_TIER_UNKNOWN)
+        self.local
+            .tier
+            .or_else(|| self.remote.as_ref().and_then(|offer| offer.tier))
+            .unwrap_or(MANUAL_TIER_UNKNOWN)
     }
 
     /// Shared total order of manual connections: tier, then connection IDs.
     pub(crate) fn manual_order_key(&self) -> Option<(u8, (uuid::Uuid, uuid::Uuid))> {
         Some((self.manual_tier(), self.shared_connection_key()?))
+    }
+
+    /// Data-path order of manual connections. Unlike [`Self::manual_order_key`]
+    /// it never gives up: without a remote offer (an older peer during a
+    /// rolling upgrade, or a malformed offer) the connection still ranks by
+    /// the tier this endpoint knows, after the same-tier connections that
+    /// have a shared key. Remaining ties fall through to latency.
+    pub(crate) fn data_path_order_key(&self) -> (u8, bool, Option<(uuid::Uuid, uuid::Uuid)>) {
+        let key = self.shared_connection_key();
+        (self.manual_tier(), key.is_none(), key)
     }
 
     pub(crate) fn feature(&self) -> Option<String> {
@@ -471,6 +483,72 @@ mod tests {
         // A v2 offer (no tier field) is an unknown version to v3.
         let v2 = head.replace("p2p-cleanup-v3:", "p2p-cleanup-v2:");
         assert!(CleanupOffer::from_features(&[v2]).is_none());
+        // A dialer must state its tier.
+        assert!(CleanupOffer::from_features(&[format!("{head}:u")]).is_none());
+    }
+
+    #[test]
+    fn only_the_dialer_can_set_a_tier_and_it_trusts_its_own_url() {
+        let flags = Flags::default();
+        let dial = |url: &str| {
+            CleanupPolicyPair::new_with_dialed_url(
+                &flags,
+                PeerConnectionOrigin::Manual,
+                uuid::Uuid::new_v4(),
+                Some(&url.parse().unwrap()),
+            )
+        };
+        // A listener offer carrying a tier is malformed, so a remote listener
+        // cannot promote the connection it accepted.
+        let listener =
+            CleanupPolicyPair::new(&flags, PeerConnectionOrigin::Listener, uuid::Uuid::new_v4())
+                .feature()
+                .unwrap();
+        let (head, tail) = listener.rsplit_once(':').unwrap();
+        assert_eq!(tail, "u");
+        assert!(CleanupOffer::from_features(std::slice::from_ref(&listener)).is_some());
+        for tier in ["0", "3", "5"] {
+            let forged = format!("{head}:{tier}");
+            assert!(CleanupOffer::from_features(&[forged]).is_none());
+        }
+        // Even a remote offer that claims to have dialed tier 0 does not
+        // change the tier this endpoint dialed.
+        let mut tcp = dial("tcp://192.0.2.1:28110");
+        tcp.set_remote_features(&[dial("http3://192.0.2.1:28110").feature().unwrap()]);
+        assert_eq!(tcp.manual_tier(), 3);
+    }
+
+    #[test]
+    fn data_path_order_keeps_the_tier_without_a_remote_offer() {
+        let flags = Flags::default();
+        let dial = |url: &str| {
+            CleanupPolicyPair::new_with_dialed_url(
+                &flags,
+                PeerConnectionOrigin::Manual,
+                uuid::Uuid::new_v4(),
+                Some(&url.parse().unwrap()),
+            )
+        };
+        // An older or malformed remote offer: no shared key, cleanup is off,
+        // but the dialed tier still orders the data path.
+        let http3 = dial("http3://192.0.2.1:28110");
+        let tcp = dial("tcp://192.0.2.1:28110");
+        let wss_domain = dial("wss://et.example.com/");
+        assert_eq!(http3.manual_order_key(), None);
+        assert!(http3.data_path_order_key() < tcp.data_path_order_key());
+        assert!(tcp.data_path_order_key() < wss_domain.data_path_order_key());
+        // Within a tier, a path with the shared key ranks first.
+        let mut keyed = dial("tcp://192.0.2.2:28110");
+        keyed.set_remote_features(&[CleanupPolicyPair::new(
+            &flags,
+            PeerConnectionOrigin::Listener,
+            uuid::Uuid::new_v4(),
+        )
+        .feature()
+        .unwrap()]);
+        assert!(keyed.manual_order_key().is_some());
+        assert!(keyed.data_path_order_key() < tcp.data_path_order_key());
+        assert!(http3.data_path_order_key() < keyed.data_path_order_key());
     }
 
     #[test]

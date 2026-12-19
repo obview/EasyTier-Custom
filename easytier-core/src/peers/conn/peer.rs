@@ -618,13 +618,28 @@ impl Peer {
         self.conns.iter().any(|entry| !entry.value().is_closed())
     }
 
+    /// Whether a verified manual connection covered by the shared cleanup
+    /// ordering exists; a retired URL counts as satisfied only then.
     pub(crate) fn has_usable_manual_connection(&self) -> bool {
-        self.usable_manual_tier().is_some()
+        self.best_manual_tier(true).is_some()
     }
 
     /// The best tier among verified manual connections that the shared
     /// cleanup ordering covers; `None` when there is none.
     pub(crate) fn usable_manual_tier(&self) -> Option<u8> {
+        self.best_manual_tier(true)
+    }
+
+    /// The best tier among live, verified manual connections whether or not
+    /// the remote end shares the cleanup ordering. With a peer still on an
+    /// older cleanup version (rolling upgrade) nothing is retired, but a
+    /// failed better tier is still probed with backoff instead of every
+    /// second.
+    pub(crate) fn live_manual_tier(&self) -> Option<u8> {
+        self.best_manual_tier(false)
+    }
+
+    fn best_manual_tier(&self, require_shared_order: bool) -> Option<u8> {
         let flags = self.context.flags();
         if !(flags.close_redundant_conns_when_disguised || self.remote_cleanup_requested.load()) {
             return None;
@@ -636,7 +651,8 @@ impl Peer {
                 conn.is_manual()
                     && !conn.is_closed()
                     && conn.get_stats().latency_us > 0
-                    && conn.cleanup_policy().matches_current_flags(&flags)
+                    && (!require_shared_order
+                        || conn.cleanup_policy().matches_current_flags(&flags))
             })
             .map(|entry| entry.value().cleanup_policy().manual_tier())
             .min()

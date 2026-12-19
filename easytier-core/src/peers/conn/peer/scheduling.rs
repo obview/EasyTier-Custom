@@ -477,9 +477,10 @@ pub(super) fn select_preferred_conn(conns: &ConnMap, flags: &Flags) -> Option<Ar
                 conn_protocol_rank(conn, flags).unwrap_or(1),
             );
             // Manual connections follow the shared tier order, so the data
-            // path and cleanup agree on the same winner at both ends.
+            // path and cleanup agree on the same winner at both ends. A path
+            // without a shared key still ranks by its tier, never ahead of it.
             let manual_key = if conn.is_manual() {
-                conn.cleanup_policy().manual_order_key()
+                Some(conn.cleanup_policy().data_path_order_key())
             } else {
                 None
             };

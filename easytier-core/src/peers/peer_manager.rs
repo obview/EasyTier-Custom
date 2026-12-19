@@ -1615,6 +1615,18 @@ impl PeerManagerCore {
         .min()
     }
 
+    pub(crate) fn live_manual_tier(&self, peer_id: PeerId) -> Option<u8> {
+        [
+            self.peers.live_manual_tier(peer_id),
+            self.foreign_network_client
+                .get_peer_map()
+                .live_manual_tier(peer_id),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     pub(crate) fn has_connection_at_least_as_preferred(
         &self,
         peer_id: PeerId,

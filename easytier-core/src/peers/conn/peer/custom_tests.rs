@@ -1723,6 +1723,178 @@ async fn manual_dialed_connection(
     (client, server)
 }
 
+/// Like [`manual_dialed_connection`], but the listener runs an older cleanup
+/// version: its offer is replaced, so the dialer sees no shared ordering.
+async fn manual_dialed_connection_to_older_peer(
+    dialer: ArcPeerContext,
+    listener: ArcPeerContext,
+    url: &str,
+    tunnel_type: &str,
+    listener_sees: &str,
+) -> (PeerConn, PeerConn) {
+    let (client_socket, server_socket) = create_ring_socket_pair(64);
+    let session_store = Arc::new(PeerSessionStore::new());
+    let mut client = PeerConn::new_with_peer_id_hint_and_origin(
+        1,
+        dialer,
+        Box::new(RingTunnel::new(
+            client_socket,
+            Some(TunnelInfo {
+                tunnel_type: tunnel_type.to_owned(),
+                remote_addr: Some(url.parse::<url::Url>().unwrap().into()),
+                ..Default::default()
+            }),
+        )),
+        None,
+        session_store.clone(),
+        PeerConnectionOrigin::Manual,
+    );
+    let mut server = PeerConn::new_with_peer_id_hint_and_origin(
+        2,
+        listener,
+        Box::new(RingTunnel::new(
+            server_socket,
+            Some(TunnelInfo {
+                tunnel_type: tunnel_type.to_owned(),
+                remote_addr: Some(listener_sees.parse::<url::Url>().unwrap().into()),
+                ..Default::default()
+            }),
+        )),
+        None,
+        session_store,
+        PeerConnectionOrigin::Listener,
+    );
+    server.override_handshake_features(vec![
+        "liveness-echo-v1".to_owned(),
+        format!(
+            "p2p-cleanup-v2:udp:1:0:0:1:listener:{}",
+            uuid::Uuid::new_v4()
+        ),
+    ]);
+    let (client_result, server_result) = tokio::join!(
+        client.do_handshake_as_client(),
+        server.do_handshake_as_server_ext(|_, _| Ok(())),
+    );
+    client_result.unwrap();
+    server_result.unwrap();
+    (client, server)
+}
+
+#[tokio::test]
+async fn an_older_peer_keeps_the_tier_order_on_the_data_path_without_cleanup() {
+    let flags = Flags {
+        default_protocol: "udp".to_owned(),
+        p2p_disguise_mode: "prefer".into(),
+        close_redundant_conns_when_disguised: true,
+        ..Default::default()
+    };
+    // The older peer never retires anything here.
+    let older_flags = Flags {
+        close_redundant_conns_when_disguised: false,
+        ..flags.clone()
+    };
+    let a_ctx: ArcPeerContext = Arc::new(NoopPeerContext::default().with_flags(flags.clone()));
+    let b_ctx: ArcPeerContext = Arc::new(NoopPeerContext::default().with_flags(older_flags));
+    let (a_tx, _a_rx) = create_packet_recv_chan();
+    let (b_tx, _b_rx) = create_packet_recv_chan();
+    let a = Peer::new(2, a_tx, a_ctx.clone());
+    let b = Peer::new(1, b_tx, b_ctx.clone());
+    let mut ids = Vec::new();
+    // Worst tier first, so neither insertion order nor IDs can pass.
+    for (url, tunnel_type, listener_sees) in STRICT_ORDER {
+        let (a_conn, b_conn) = manual_dialed_connection_to_older_peer(
+            a_ctx.clone(),
+            b_ctx.clone(),
+            url,
+            tunnel_type,
+            listener_sees,
+        )
+        .await;
+        assert_eq!(a_conn.cleanup_policy().manual_order_key(), None, "{url}");
+        ids.push(a_conn.get_conn_id());
+        a.add_peer_conn(a_conn).await.unwrap();
+        b.add_peer_conn(b_conn).await.unwrap();
+    }
+    let http3 = ids.len() - 1;
+    wait_until_latency_verified(&a, &ids).await;
+    a.reconcile_connections().await;
+    tokio::task::yield_now().await;
+    // No shared order: nothing is retired, but data uses HTTP3.
+    assert_eq!(a.conns.len(), ids.len());
+    assert_eq!(a.select_conn().unwrap().get_conn_id(), ids[http3]);
+    assert_eq!(a.usable_manual_tier(), None);
+    assert_eq!(a.live_manual_tier(), Some(0));
+    assert!(!a.has_usable_manual_connection());
+
+    // HTTP3 fails: the data path falls back to UDP, not by latency.
+    a.close_peer_conn(&ids[http3]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while a.conns.contains_key(&ids[http3]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    a.reconcile_connections().await;
+    assert_eq!(a.select_conn().unwrap().get_conn_id(), ids[http3 - 1]);
+    assert_eq!(a.live_manual_tier(), Some(1));
+}
+
+#[tokio::test]
+async fn same_tier_manual_connections_settle_on_the_shared_order_at_both_ends() {
+    for cleanup in [false, true] {
+        let flags = Flags {
+            default_protocol: "udp".to_owned(),
+            p2p_disguise_mode: "prefer".into(),
+            close_redundant_conns_when_disguised: cleanup,
+            ..Default::default()
+        };
+        let a_ctx: ArcPeerContext = Arc::new(NoopPeerContext::default().with_flags(flags.clone()));
+        let b_ctx: ArcPeerContext = Arc::new(NoopPeerContext::default().with_flags(flags.clone()));
+        let (a_tx, mut a_rx) = create_packet_recv_chan();
+        let (b_tx, mut b_rx) = create_packet_recv_chan();
+        let a = Peer::new(2, a_tx, a_ctx.clone());
+        let b = Peer::new(1, b_tx, b_ctx.clone());
+        let mut conns = Vec::new();
+        for (url, listener_sees) in [
+            ("tcp://[2001:db8::1]:28110", "tcp://[2001:db8::2]:40001"),
+            ("tcp://192.0.2.1:28110", "tcp://198.51.100.2:40002"),
+            ("tcp://[2001:db8::3]:28110", "tcp://[2001:db8::2]:40003"),
+        ] {
+            let (a_conn, b_conn) =
+                manual_dialed_connection(a_ctx.clone(), b_ctx.clone(), url, "tcp", listener_sees)
+                    .await;
+            let order = a_conn.cleanup_policy().manual_order_key().unwrap();
+            assert_eq!(Some(order), b_conn.cleanup_policy().manual_order_key());
+            assert_eq!(order.0, 3);
+            conns.push((order, a_conn.get_conn_id(), b_conn.get_conn_id()));
+            a.add_peer_conn(a_conn).await.unwrap();
+            b.add_peer_conn(b_conn).await.unwrap();
+        }
+        let (_, a_win, b_win) = *conns.iter().min_by_key(|c| c.0).unwrap();
+        let a_ids: Vec<_> = conns.iter().map(|c| c.1).collect();
+        let b_ids: Vec<_> = conns.iter().map(|c| c.2).collect();
+        if cleanup {
+            tokio::join!(
+                wait_until_latency_verified(&a, std::slice::from_ref(&a_win)),
+                wait_until_latency_verified(&b, std::slice::from_ref(&b_win))
+            );
+        } else {
+            tokio::join!(
+                wait_until_latency_verified(&a, &a_ids),
+                wait_until_latency_verified(&b, &b_ids)
+            );
+        }
+        tokio::join!(a.reconcile_connections(), b.reconcile_connections());
+        if cleanup {
+            wait_for_single_connection(&a, &b).await;
+        }
+        assert_eq!(a.select_conn().unwrap().get_conn_id(), a_win);
+        assert_eq!(b.select_conn().unwrap().get_conn_id(), b_win);
+        exchange_peer_data(&a, &b, &mut a_rx, &mut b_rx).await;
+    }
+}
+
 const STRICT_ORDER: [(&str, &str, &str); 5] = [
     ("wss://et.example.com/", "wss", "ws6://[2400:cb00::1]:443"),
     (
