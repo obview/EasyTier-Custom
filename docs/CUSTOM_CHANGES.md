@@ -5,7 +5,8 @@
 ## 上游来源与许可证
 
 - 上游仓库：https://github.com/EasyTier/EasyTier
-- 本项目仓库：https://github.com/225284228a-droid/EasyTier-Custom
+- 上一版魔改仓库：https://github.com/225284228a-droid/EasyTier-Custom
+- 本仓库（obview 分支，增加 strict-order 与 aarch64/Magisk 打包）：https://github.com/obview/EasyTier-Custom
 - 最近已合入的上游基线：`0009db4c226b3c34b0ec5350ec9dfba83252f5da`（2026-11-14 合入）。
 - 开源协议与该上游版本一致：GNU Lesser General Public License v3.0（LGPL-3.0），见根目录 [LICENSE](../LICENSE)。保留上游历史、作者归属及第三方组件各自的许可证；本项目修改按同一项目许可证发布。
 - 本文对比上述固定基线，不把“尚未合入上游后续提交”当作本项目主动删除的功能。
@@ -188,12 +189,19 @@
 
 已合入官方 UDP 绑定的虚拟端口所有权和分片缓存：未先发送的绑定 socket 可接收数据；关闭后重绑不会接收旧绑定的残留分片。`PeerPacketFilterResult::PassBatch` 中的包按原顺序从产生批次的下一个过滤器继续处理。本地实际监听端口的防回环检查与上述虚拟端口所有权共同生效。
 
+## 本分支的编译与打包（obview，2026-12-17）
+
+- 新增 `linux-aarch64` 内核编译目标，供 aarch64 NAS 与安卓设备使用（`6392c0e`）。
+- 用 `linux-aarch64` 内核打包带 WebUI 的 Magisk 模块；打包时通过 API 直接下载未解压的内核压缩包（`9acd115`、`82e5585`、`3a0be7a`）。
+- CI 编译矩阵精简为 6 个安装包：`easytier-linux-x86_64`、`easytier-linux-aarch64`（各含完整版与仅核心 `-node` 版）、`easytier-windows-x86_64`、`easytier-magisk-custom`（`f3144ac`）。
+- 只改编译脚本（`.github/`、`easytier-contrib/easytier-magisk/customize.sh`），不改内核行为。
+
 ## 构建与验证
 
 沿用仓库的 Rust 工具链和构建方式（`rust-toolchain.toml` 当前指定 Rust 1.95），原有可执行文件名称仍为 EasyTier 系列。构建示例：
 
 ```sh
-git clone https://github.com/225284228a-droid/EasyTier-Custom.git
+git clone -b strict-order https://github.com/obview/EasyTier-Custom.git
 cd EasyTier-Custom
 cargo build --release --locked -p easytier
 ```

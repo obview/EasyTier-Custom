@@ -1,7 +1,34 @@
-# EasyTier Custom
+# EasyTier Custom（obview 分支：严格顺序 strict-order）
 
-[![GitHub Build Actions](https://github.com/225284228a-droid/EasyTier-Custom/actions/workflows/build.yml/badge.svg)](https://github.com/225284228a-droid/EasyTier-Custom/actions/workflows/build.yml)
-[![GitHub CI Actions](https://github.com/225284228a-droid/EasyTier-Custom/actions/workflows/checks.yml/badge.svg)](https://github.com/225284228a-droid/EasyTier-Custom/actions/workflows/checks.yml)
+[![EasyTier Build](https://github.com/obview/EasyTier-Custom/actions/workflows/build.yml/badge.svg)](https://github.com/obview/EasyTier-Custom/actions/workflows/build.yml)
+[![EasyTier CI](https://github.com/obview/EasyTier-Custom/actions/workflows/checks.yml/badge.svg)](https://github.com/obview/EasyTier-Custom/actions/workflows/checks.yml)
+
+> [!IMPORTANT]
+> 本仓库 fork 自 [225284228a-droid/EasyTier-Custom](https://github.com/225284228a-droid/EasyTier-Custom)（基于 [EasyTier](https://github.com/EasyTier/EasyTier) 的独立魔改版），
+> 在其基础上增加 **手动连接严格顺序（strict-order）** 和 **NAS / Magisk 打包**。不是 EasyTier 官方版本，也不是上一位魔改作者的发布。
+>
+> *Fork of 225284228a-droid/EasyTier-Custom with strict manual-connection ordering and aarch64 / Magisk packaging. Not an official EasyTier release.*
+
+## 本分支在上一版魔改基础上的改动
+
+| 改动 | 说明 | 提交 |
+|---|---|---|
+| 手动连接严格顺序 | 同一对端有多条手动连接时，按固定档位选路和清理：`http3` → `udp` → `wss`（IP）→ `tcp` → `wss`（域名）；高档挂了顺延到低档，恢复后自动切回 | `39d9cfc`、`0fefd3b` |
+| 新旧版本混跑 | 新旧节点互相视为未知版本，只停清理、不影响握手，可逐台升级 | `0fefd3b` |
+| linux-aarch64 内核 | 新增 aarch64 Linux 内核编译目标（NAS、安卓） | `6392c0e` |
+| Magisk 模块打包 | 用 aarch64 内核打包带 WebUI 的 Magisk 模块（已 root 的安卓手机） | `9acd115`、`82e5585`、`3a0be7a` |
+| 精简编译 | CI 只出 6 个安装包（Linux x86_64/aarch64 各两种、Windows x86_64、Magisk） | `f3144ac` |
+
+协议细节见 [docs/CUSTOM_CHANGES.md](docs/CUSTOM_CHANGES.md) 中「strict-order」一条和「本分支的编译与打包」一节。
+
+- 当前版本：`2.7.0-custom-0fefd3bb`（标签 [`strict-order-v2-0fefd3bb`](https://github.com/obview/EasyTier-Custom/releases/tag/strict-order-v2-0fefd3bb)），安装包见 [Releases](https://github.com/obview/EasyTier-Custom/releases)。
+- 分支：`strict-order` 为本分支改动（默认分支）；`main` 跟随上一版魔改，并带本分支的编译打包改动。
+- 上游关系：上一版魔改作者恢复更新时，先把其更新合入 `main`，再把 `strict-order` 合到新的 `main` 上。
+- 问题反馈：[本仓库 Issues](https://github.com/obview/EasyTier-Custom/issues)。上一版魔改本身的问题请提交到[其仓库](https://github.com/225284228a-droid/EasyTier-Custom/issues)。
+
+---
+
+## 上一版魔改（225284228a-droid/EasyTier-Custom）的说明
 
 **An independently maintained, modified version based on [EasyTier (ET)](https://github.com/EasyTier/EasyTier). This is not an official EasyTier release.**
 
@@ -10,7 +37,7 @@ This repository develops its own transport, NAT traversal, and local configurati
 - [中文介绍与完整改动说明 / Detailed modifications](docs/CUSTOM_CHANGES.md)
 - Main differences: persistent local TOML management; multiple configuration servers; WSS/HTTP3 transports and P2P policies; SNI; redundant connection cleanup; experimental TCP symmetric-NAT port prediction.
 - Upstream baseline: [`5af90471bfe654d097f7e488a2699f2850db7dd2`](https://github.com/EasyTier/EasyTier/commit/5af90471bfe654d097f7e488a2699f2850db7dd2) (2026-10-19). This is not a claim of parity with current upstream main.
-- [This project's issues](https://github.com/225284228a-droid/EasyTier-Custom/issues) · [This project's releases](https://github.com/225284228a-droid/EasyTier-Custom/releases)
+- [Previous fork's issues](https://github.com/225284228a-droid/EasyTier-Custom/issues) · [Previous fork's releases](https://github.com/225284228a-droid/EasyTier-Custom/releases)
 
 The original EasyTier introduction below is retained for reference. Its badges, download/install commands, official console, and sponsorship links refer to **upstream EasyTier**, not builds or services of this modified version. Build this repository's source to use these modifications.
 
