@@ -715,8 +715,9 @@ impl OspfRouteTable {
     }
 }
 
-static UPDATE_PEER_INFO_PERIOD: Duration = Duration::from_secs(3600);
-static REMOVE_DEAD_PEER_INFO_AFTER: Duration = Duration::from_secs(3660);
+// TEST-ONLY accelerated clock (x10) for cf-relay soak tests; never ship to production devices.
+static UPDATE_PEER_INFO_PERIOD: Duration = Duration::from_secs(360);
+static REMOVE_DEAD_PEER_INFO_AFTER: Duration = Duration::from_secs(366);
 static FORCE_USE_CONN_LIST: AtomicBool = AtomicBool::new(false);
 
 // if a peer is unreachable for `REMOVE_UNREACHABLE_PEER_INFO_AFTER` time, we can remove it because
